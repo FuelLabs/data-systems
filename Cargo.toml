@@ -12,7 +12,7 @@ homepage = "https://fuel.network/"
 keywords = ["blockchain", "cryptocurrencies", "data-stream"]
 license = "Apache-2.0"
 repository = "https://github.com/fuellabs/data-systems"
-rust-version = "1.93.0"
+rust-version = "1.95.0"
 version = "0.0.34"
 
 [workspace.dependencies]
@@ -90,3 +90,37 @@ incremental = true
 lto = false
 opt-level = 0
 split-debuginfo = "unpacked"
+
+# Fee Assets: decode policy bit 6 (`FeeAsset`). Draft pins until the Core and VM releases.
+# Core: https://github.com/FuelLabs/fuel-core/pull/3366  VM: https://github.com/FuelLabs/fuel-vm/pull/1029
+[patch.crates-io]
+fuel-core = { git = "https://github.com/FuelLabs/fuel-core", rev = "c4de19d56d08d76f4aed438c925799bbc4e742bb" }
+fuel-core-chain-config = { git = "https://github.com/FuelLabs/fuel-core", rev = "c4de19d56d08d76f4aed438c925799bbc4e742bb" }
+fuel-core-client = { git = "https://github.com/FuelLabs/fuel-core", rev = "c4de19d56d08d76f4aed438c925799bbc4e742bb" }
+fuel-core-compression = { git = "https://github.com/FuelLabs/fuel-core", rev = "c4de19d56d08d76f4aed438c925799bbc4e742bb" }
+fuel-core-consensus-module = { git = "https://github.com/FuelLabs/fuel-core", rev = "c4de19d56d08d76f4aed438c925799bbc4e742bb" }
+fuel-core-database = { git = "https://github.com/FuelLabs/fuel-core", rev = "c4de19d56d08d76f4aed438c925799bbc4e742bb" }
+fuel-core-executor = { git = "https://github.com/FuelLabs/fuel-core", rev = "c4de19d56d08d76f4aed438c925799bbc4e742bb" }
+fuel-core-gas-price-service = { git = "https://github.com/FuelLabs/fuel-core", rev = "c4de19d56d08d76f4aed438c925799bbc4e742bb" }
+fuel-core-importer = { git = "https://github.com/FuelLabs/fuel-core", rev = "c4de19d56d08d76f4aed438c925799bbc4e742bb" }
+fuel-core-metrics = { git = "https://github.com/FuelLabs/fuel-core", rev = "c4de19d56d08d76f4aed438c925799bbc4e742bb" }
+fuel-core-p2p = { git = "https://github.com/FuelLabs/fuel-core", rev = "c4de19d56d08d76f4aed438c925799bbc4e742bb" }
+fuel-core-poa = { git = "https://github.com/FuelLabs/fuel-core", rev = "c4de19d56d08d76f4aed438c925799bbc4e742bb" }
+fuel-core-producer = { git = "https://github.com/FuelLabs/fuel-core", rev = "c4de19d56d08d76f4aed438c925799bbc4e742bb" }
+fuel-core-services = { git = "https://github.com/FuelLabs/fuel-core", rev = "c4de19d56d08d76f4aed438c925799bbc4e742bb" }
+fuel-core-shared-sequencer = { git = "https://github.com/FuelLabs/fuel-core", rev = "c4de19d56d08d76f4aed438c925799bbc4e742bb" }
+fuel-core-storage = { git = "https://github.com/FuelLabs/fuel-core", rev = "c4de19d56d08d76f4aed438c925799bbc4e742bb" }
+fuel-core-syscall = { git = "https://github.com/FuelLabs/fuel-core", rev = "c4de19d56d08d76f4aed438c925799bbc4e742bb" }
+fuel-core-tx-status-manager = { git = "https://github.com/FuelLabs/fuel-core", rev = "c4de19d56d08d76f4aed438c925799bbc4e742bb" }
+fuel-core-txpool = { git = "https://github.com/FuelLabs/fuel-core", rev = "c4de19d56d08d76f4aed438c925799bbc4e742bb" }
+fuel-core-types = { git = "https://github.com/FuelLabs/fuel-core", rev = "c4de19d56d08d76f4aed438c925799bbc4e742bb" }
+fuel-core-upgradable-executor = { git = "https://github.com/FuelLabs/fuel-core", rev = "c4de19d56d08d76f4aed438c925799bbc4e742bb" }
+fuel-gas-price-algorithm = { git = "https://github.com/FuelLabs/fuel-core", rev = "c4de19d56d08d76f4aed438c925799bbc4e742bb" }
+fuel-asm = { git = "https://github.com/FuelLabs/fuel-vm", rev = "7753f0ae070249f4b5f97c9098f0e425301bf246" }
+fuel-compression = { git = "https://github.com/FuelLabs/fuel-vm", rev = "7753f0ae070249f4b5f97c9098f0e425301bf246" }
+fuel-crypto = { git = "https://github.com/FuelLabs/fuel-vm", rev = "7753f0ae070249f4b5f97c9098f0e425301bf246" }
+fuel-merkle = { git = "https://github.com/FuelLabs/fuel-vm", rev = "7753f0ae070249f4b5f97c9098f0e425301bf246" }
+fuel-storage = { git = "https://github.com/FuelLabs/fuel-vm", rev = "7753f0ae070249f4b5f97c9098f0e425301bf246" }
+fuel-tx = { git = "https://github.com/FuelLabs/fuel-vm", rev = "7753f0ae070249f4b5f97c9098f0e425301bf246" }
+fuel-types = { git = "https://github.com/FuelLabs/fuel-vm", rev = "7753f0ae070249f4b5f97c9098f0e425301bf246" }
+fuel-vm = { git = "https://github.com/FuelLabs/fuel-vm", rev = "7753f0ae070249f4b5f97c9098f0e425301bf246" }

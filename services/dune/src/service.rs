@@ -32,6 +32,7 @@ use fuel_core_types::{
 use fuel_indexer_types::events::BlockEvent;
 use fuel_receipts_manager::{
     adapters::graphql_event_adapter::{
+        DEFAULT_PULL_BLOCK_INTERVAL,
         GraphqlEventAdapterConfig,
         GraphqlFetcher,
         create_graphql_event_adapter,
@@ -434,6 +435,7 @@ pub fn new_service(config: Config) -> anyhow::Result<ServiceRunner<Uninitialized
                 blocks_request_batch_size,
                 blocks_request_concurrency,
                 pending_blocks_limit,
+                pull_block_interval: DEFAULT_PULL_BLOCK_INTERVAL,
             };
             create_graphql_event_adapter(graphql_config)
         });
@@ -591,5 +593,233 @@ mod tests {
         let await_result = result.unwrap();
         let height = await_result.expect("Awaiting block height to reach 100");
         assert!(height >= 100u32.into());
+    }
+
+    /// Blocks carrying the Fee Assets `FeeAsset` policy (bit 6) must export,
+    /// and the checkpoint must advance past them. Released `fuel-tx` 0.66.5
+    /// fails these blocks, and each reconnect retries the same height.
+    ///
+    /// Uses `File` storage and builds the task directly, because the service
+    /// always reads its starting height from S3.
+    #[tokio::test]
+    async fn fee_asset_blocks_export_and_advance_checkpoint() {
+        use crate::{
+            block_buffer::DiskBuffer,
+            helpers::AvroParser,
+            processor::Processor,
+            s3::{
+                FuelNetwork,
+                S3KeyBuilder,
+                S3TableName,
+            },
+            schemas::AvroTransaction,
+            tracked::TrackedStream,
+        };
+        use fuel_core::chain_config::{
+            CoinConfig,
+            StateConfig,
+            TESTNET_WALLET_SECRETS,
+        };
+        use fuel_core_services::{
+            RunnableTask,
+            StateWatcher,
+            TaskNextAction,
+            stream::IntoBoxStream,
+        };
+        use fuel_core_types::{
+            fuel_asm::op,
+            fuel_crypto::SecretKey,
+            fuel_tx::{
+                AssetId,
+                Input,
+                Output,
+                Transaction,
+                TransactionBuilder,
+                TxId,
+            },
+            fuel_types::BlockHeight,
+        };
+        use fuel_receipts_manager::adapters::graphql_event_adapter::{
+            DEFAULT_PULL_BLOCK_INTERVAL,
+            GraphqlEventAdapterConfig,
+            GraphqlFetcher,
+            create_graphql_event_adapter,
+        };
+        use std::{
+            num::NonZeroUsize,
+            path::Path,
+            sync::Arc,
+        };
+        use tokio::sync::watch;
+
+        const FUEL: AssetId = AssetId::new([42; 32]);
+        const AMOUNT: u64 = 1_000_000_000;
+
+        let key: SecretKey = TESTNET_WALLET_SECRETS[0].parse().unwrap();
+        let owner = Input::owner(&key.public_key());
+        let coins: Vec<CoinConfig> = [AssetId::BASE, AssetId::BASE, FUEL, AssetId::BASE]
+            .into_iter()
+            .enumerate()
+            .map(|(index, asset_id)| CoinConfig {
+                tx_id: [index as u8 + 1; 32].into(),
+                owner: owner.into(),
+                amount: AMOUNT,
+                asset_id,
+                ..Default::default()
+            })
+            .collect();
+        let mut state = StateConfig::local_testnet();
+        state.coins = coins.clone();
+        let mut node_config = Config::local_node_with_state_config(state);
+        node_config.block_production = fuel_core::service::config::Trigger::Never;
+        node_config.block_producer.enable_fee_assets = true;
+        node_config
+            .block_producer
+            .fee_asset_rates
+            .insert(FUEL, 5.try_into().unwrap());
+        node_config.gas_price_config.starting_exec_gas_price = 1;
+        node_config.gas_price_config.min_exec_gas_price = 1;
+        let node = FuelService::new_node(node_config).await.unwrap();
+        let client = Arc::new(FuelClient::from(node.bound_address));
+        let chain_id = client
+            .chain_info()
+            .await
+            .unwrap()
+            .consensus_parameters
+            .chain_id();
+
+        // `fee_asset` adds the signed policy selecting the Change output.
+        let payment = |index: usize, fee_asset: bool| -> Transaction {
+            let coin = &coins[index];
+            let mut builder =
+                TransactionBuilder::script(op::ret(1).to_bytes().to_vec(), vec![]);
+            builder
+                .with_chain_id(chain_id)
+                .script_gas_limit(10_000)
+                .max_fee_limit(AMOUNT / 2)
+                .add_unsigned_coin_input(
+                    key,
+                    coin.utxo_id(),
+                    coin.amount,
+                    coin.asset_id,
+                    Default::default(),
+                )
+                .add_output(Output::change(owner, 0, coin.asset_id));
+            if fee_asset {
+                builder.fee_asset(0);
+            }
+            builder.finalize_as_transaction()
+        };
+        // 1: FUEL price announcement, 2: explicit ETH policy,
+        // 3: mixed ETH and FUEL payments, 4: ordinary ETH payment.
+        let blocks = [
+            vec![],
+            vec![payment(0, true)],
+            vec![payment(1, false), payment(2, true)],
+            vec![payment(3, false)],
+        ];
+        for txs in &blocks {
+            for tx in txs {
+                client.submit(tx).await.unwrap();
+            }
+            client.produce_blocks(1, None).await.unwrap();
+        }
+        let mut node_ids = Vec::<TxId>::new();
+        for height in 1u32..=4 {
+            let block = client
+                .block_by_height(height.into())
+                .await
+                .unwrap()
+                .unwrap();
+            node_ids.extend(block.transactions);
+        }
+
+        let fetcher_factory: Arc<dyn Fn() -> GraphqlFetcher + Send + Sync> = {
+            let client = client.clone();
+            Arc::new(move || {
+                create_graphql_event_adapter(GraphqlEventAdapterConfig {
+                    client: client.clone(),
+                    heartbeat_capacity: NonZeroUsize::new(10).unwrap(),
+                    event_capacity: NonZeroUsize::new(10).unwrap(),
+                    blocks_request_batch_size: 10,
+                    blocks_request_concurrency: 10,
+                    pending_blocks_limit: 1000,
+                    pull_block_interval: DEFAULT_PULL_BLOCK_INTERVAL,
+                })
+            })
+        };
+        let (height, _) = watch::channel(BlockHeight::from(0u32));
+        let mut task = super::Task {
+            height,
+            fetcher_factory,
+            blocks_stream: TrackedStream::new(futures::stream::pending().into_boxed()),
+            buffer: DiskBuffer::new().unwrap(),
+            processor: Processor::new(StorageTypeConfig::File).await.unwrap(),
+            base_asset_id: AssetId::BASE,
+            // Two batches, so the exporter reconnects from its checkpoint
+            // between the policy-bearing blocks.
+            batch_size: 2,
+            run_iterations: 0,
+        };
+        task.connect_block_stream().await.unwrap();
+
+        let mut watcher = StateWatcher::started();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while *task.height.borrow() < BlockHeight::from(4u32) {
+                match task.run(&mut watcher).await {
+                    TaskNextAction::Continue => {}
+                    TaskNextAction::Stop => panic!("Dune task stopped"),
+                    TaskNextAction::ErrorContinue(e) => panic!("Dune task error: {e}"),
+                }
+            }
+        })
+        .await
+        .expect("checkpoint did not reach height 4");
+
+        let output = |key: String| {
+            let flat = key.replace('/', "_").replace('-', "_");
+            std::fs::read(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("output")
+                    .join(flat),
+            )
+            .unwrap()
+        };
+        let network = FuelNetwork::load_from_env();
+        let checkpoint = output(
+            S3KeyBuilder::new(network)
+                .with_table(S3TableName::Metadata)
+                .build_key("latest_block_height.txt"),
+        );
+        assert_eq!(checkpoint, b"4");
+
+        let mut exported_ids = Vec::new();
+        let mut mints = [0usize; 4];
+        let mut fuel_mint_heights = Vec::new();
+        for (start, end) in [(1u32, 2u32), (3, 4)] {
+            let data = output(
+                S3KeyBuilder::new(network)
+                    .with_table(S3TableName::Transactions)
+                    .build_key_from_heights(start.into(), end.into()),
+            );
+            let txs = AvroParser::default()
+                .reader_with_schema::<AvroTransaction>()
+                .unwrap()
+                .deserialize(&data)
+                .unwrap();
+            for tx in txs {
+                exported_ids.push(TxId::try_from(tx.id.unwrap().0.as_slice()).unwrap());
+                let height = tx.block_height.unwrap();
+                if let Some(asset) = tx.mint_asset_id {
+                    mints[height as usize - 1] += 1;
+                    if asset.0 == FUEL.to_vec() {
+                        fuel_mint_heights.push(height);
+                    }
+                }
+            }
+        }
+        assert_eq!(exported_ids, node_ids);
+        assert_eq!(mints, [2, 1, 2, 1], "Mints per block");
+        assert_eq!(fuel_mint_heights, [1, 3], "FUEL Mints");
     }
 }
